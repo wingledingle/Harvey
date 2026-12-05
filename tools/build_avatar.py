@@ -23,6 +23,8 @@ import animations  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "godot", "avatar")
 TARGET_TRIS = 30000
+NORMAL_SMOOTH = 4
+TEX_UPSCALE = 2
 
 # Mesh -> reference-image similarity transform (fitted by silhouette IoU, see docs/BUILD_LOG.md)
 ALIGN_SC, ALIGN_TX, ALIGN_TY = 320.80, 248.23, 366.12
@@ -31,6 +33,11 @@ ALIGN_SC, ALIGN_TX, ALIGN_TY = 320.80, 248.23, 366.12
 EYES = [((190.0, 237.0), (30.0, 29.0)), ((315.0, 232.0), (31.0, 28.0))]
 BROWS = [((165, 196), (187, 168), (207, 174)), ((289, 170), (310, 164), (337, 189))]
 MOUTH = ((256.0, 306.0), 60.0, 9.0)  # centre, half width, half height of the paint-out band
+
+# Character palette (sRGB, picked from well-lit areas of the reference; stored linear below)
+PAL_SRGB = {"orange": (0.96, 0.56, 0.26), "pants": (0.86, 0.40, 0.17), "cream": (0.99, 0.92, 0.82),
+            "shirt": (0.96, 0.91, 0.86), "ear_in": (0.98, 0.82, 0.70), "jacket": (0.30, 0.29, 0.32),
+            "shoe": (0.10, 0.09, 0.11)}
 
 
 def log(*a):
@@ -47,14 +54,31 @@ def load_and_decimate():
     d.remove_unreferenced_vertices()
     d.update_faces(d.nondegenerate_faces())
     trimesh.repair.fix_normals(d)
-    log(f"decimated {len(m.faces)} -> {len(d.faces)} tris, {len(d.vertices)} verts, watertight={d.is_watertight}")
-    return np.asarray(d.vertices, np.float64), np.asarray(d.faces, np.int64), np.asarray(d.vertex_normals, np.float64)
+    # The scan surface is lumpy (photogrammetry-style noise reads as "AI mesh"). Taubin smoothing
+    # removes the noise without shrinking the shape; smoothing the normals a few rings on top gives
+    # the soft plush shading of the reference render while keeping the silhouette.
+    trimesh.smoothing.filter_taubin(d, lamb=0.5, nu=0.53, iterations=10)
+    Vd, Fd = np.asarray(d.vertices, np.float64), np.asarray(d.faces, np.int64)
+    N = np.asarray(d.vertex_normals, np.float64).copy()
+    E = np.asarray(d.edges_unique); n = len(Vd)
+    A = sparse.coo_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (n, n)).tocsr()
+    A = A + sparse.eye(n)
+    A = sparse.diags(1 / np.asarray(A.sum(1)).ravel()) @ A
+    for _ in range(NORMAL_SMOOTH):
+        N = A @ N
+        N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+    log(f"decimated {len(m.faces)} -> {len(d.faces)} tris, {len(d.vertices)} verts, watertight={d.is_watertight}; "
+        f"taubin x10, normal smoothing x{NORMAL_SMOOTH}")
+    return Vd, Fd, N
 
 
 # ----------------------------------------------------------------------------------------------
 # 2. texture
 def srgb_to_linear(c):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+PAL = {k: srgb_to_linear(np.array(v)) for k, v in PAL_SRGB.items()}
 
 
 def harmonic_inpaint(img, hole):
@@ -124,9 +148,48 @@ def build_texture(V, F):
     soft = ndimage.gaussian_filter(hole.astype(float), 1.5)
     blurred = np.stack([ndimage.gaussian_filter(tex[..., c], 1.2) for c in range(3)], -1)
     tex = tex * (1 - soft[..., None]) + blurred * soft[..., None]
-    Image.fromarray((np.clip(tex, 0, 1) * 255 + 0.5).astype(np.uint8)).save(os.path.join(OUT_DIR, "harvey_albedo.png"))
-    log(f"texture {W}x{H}, painted out {hole.sum()} face-feature pixels")
-    return tex, mask, (W, H)
+    hi = delight(tex, TEX_UPSCALE)
+    Image.fromarray((np.clip(hi, 0, 1) * 255 + 0.5).astype(np.uint8)).save(os.path.join(OUT_DIR, "harvey_albedo.png"))
+    lo = hi.reshape(H, TEX_UPSCALE, W, TEX_UPSCALE, 3).mean((1, 3))
+    log(f"texture {W}x{H} -> de-lit palette albedo {W * TEX_UPSCALE}x{H * TEX_UPSCALE}, painted out {hole.sum()} face-feature pixels")
+    return lo, mask, (W, H)
+
+
+def delight(tex, up):
+    """Replace the photo's baked lighting with the character's flat palette colours.
+
+    Each pixel gets soft memberships (orange fur / light: cream fur, shirt / dark: jacket, shoes) from
+    lighting-invariant saturation and value, the memberships pick clean palette colours, and only a
+    gentle high-pass of the original luminance is kept (lapels, pockets, buttons, fur tufts). The
+    engine's real lights then do all the shading, so nothing looks double-lit or smeared."""
+    H, W, _ = tex.shape
+    t = ndimage.zoom(tex, (up, up, 1), order=1)
+    t = np.stack([ndimage.gaussian_filter(t[..., c], 0.8 * up) for c in range(3)], -1)
+    mx, mn = t.max(2), t.min(2)
+    v, s = mx, (mx - mn) / (mx + 1e-6)
+    sig = lambda x: 1 / (1 + np.exp(-x))
+    o = sig((s - 0.42) / 0.04) * sig((v - 0.45) / 0.04)  # dark jacket folds can be saturated: need brightness too
+    light = (1 - o) * sig((v - 0.52) / 0.04)
+    yy, xx = np.mgrid[0:H * up, 0:W * up] / up
+    # The reference's paws/forearms sit in front of the jacket. The mesh's arms are coloured by the
+    # shader, so the picture's arm pixels would only leak onto the jacket behind them: make them jacket.
+    arms = ((yy > 440) & (yy < 588) & ((xx < 198) | (xx > 312))).astype(float)
+    arms = ndimage.gaussian_filter(arms, 2 * up)
+    o, light = o * (1 - arms), light * (1 - arms)
+    dark = 1 - o - light
+    ramp = lambda a, b: np.clip((yy - a) / (b - a), 0, 1)[..., None]
+    pants, shoe, body, earin = ramp(588, 600), ramp(655, 668), ramp(372, 385), 1 - ramp(195, 215)
+    orange = PAL["orange"] * (1 - pants) + PAL["pants"] * pants
+    lightc = PAL["cream"] * (1 - body) + PAL["shirt"] * body
+    lightc = lightc * (1 - earin) + PAL["ear_in"] * earin
+    darkc = PAL["jacket"] * (1 - shoe) + PAL["shoe"] * shoe
+    base = o[..., None] * orange + light[..., None] * lightc + dark[..., None] * darkc
+    lum = t @ np.array([0.3, 0.55, 0.15])
+    det = np.clip(lum / (ndimage.gaussian_filter(lum, 4 * up) + 1e-3), 0.55, 1.35)
+    k = 0.12 * o + 0.12 * light + 0.70 * dark
+    out = base * det[..., None] ** (k[..., None] * 2.2)
+    out = np.clip(out, 0, 1)
+    return np.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055)
 
 
 def sample(tex, px, py):
@@ -172,7 +235,8 @@ def build_skeleton(V):
         add(f"ear_tip.{s}", f"ear.{s}", (0.33 * sx, 0.72, 0.20), (0.39 * sx, 0.99, 0.24))
         add(f"upper_arm.{s}", "chest", (0.26 * sx, -0.09, 0.18), (0.37 * sx, -0.34, 0.20))
         add(f"forearm.{s}", f"upper_arm.{s}", (0.37 * sx, -0.34, 0.20), (0.345 * sx, -0.47, 0.24))
-        add(f"hand.{s}", f"forearm.{s}", (0.345 * sx, -0.47, 0.24), (0.31 * sx, -0.62, 0.25))
+        # the paw rests on the front corner of the jacket: its bone points forward-down into the fist
+        add(f"hand.{s}", f"forearm.{s}", (0.345 * sx, -0.47, 0.24), (0.28 * sx, -0.60, 0.32))
         add(f"thigh.{s}", "hips", (0.13 * sx, -0.64, 0.17), (0.13 * sx, -0.78, 0.19))
         add(f"shin.{s}", f"thigh.{s}", (0.13 * sx, -0.78, 0.19), (0.15 * sx, -0.90, 0.17))
         add(f"foot.{s}", f"shin.{s}", (0.15 * sx, -0.90, 0.17), (0.18 * sx, -0.97, 0.32))
@@ -188,7 +252,7 @@ def seg_dist(P, a, b):
 
 
 RADIUS = {"hips": 0.24, "spine": 0.24, "chest": 0.24, "neck": 0.2, "head": 0.45, "ear": 0.1, "ear_tip": 0.08,
-          "upper_arm": 0.08, "forearm": 0.08, "hand": 0.08, "thigh": 0.1, "shin": 0.09, "foot": 0.08,
+          "upper_arm": 0.08, "forearm": 0.08, "hand": 0.10, "thigh": 0.1, "shin": 0.09, "foot": 0.08,
           "tail.1": 0.08, "tail.2": 0.12, "tail.3": 0.18, "tail.4": 0.2}
 GROUP = lambda nm: ("torso" if nm in ("hips", "spine", "chest", "neck") else "head" if nm == "head" or nm.startswith("ear")
                     else "tail" if nm.startswith("tail") else ("arm" if nm.split(".")[0] in ("upper_arm", "forearm", "hand")
@@ -217,7 +281,7 @@ def compute_labels(V, F, B):
         elif name.startswith("ear"):
             g = (y > 0.44) & (x * side > 0.11)
         elif name.startswith(("upper_arm", "forearm", "hand")):
-            reach = {"upper_arm": 0.12, "forearm": 0.125, "hand": 0.11}[name.split(".")[0]]  # raw reach = value + 0.04
+            reach = {"upper_arm": 0.12, "forearm": 0.125, "hand": 0.14}[name.split(".")[0]]  # raw reach = value + 0.04
             g = (x * side > 0.245) & (y < -0.0) & (y > -0.70) & (z > -0.06) & (d < reach)
         elif name.startswith(("thigh", "shin", "foot")):
             g = (y < -0.58) & (x * side > -0.02) & (z > -0.13)
@@ -454,10 +518,14 @@ def compute_colors(V, F, N, tex, lab, names, E, B, cap):
     # The scan's snout is long, but the picture shows a short front-on nose: projecting the picture
     # smears it along the snout. Snout, forearms and paws are coloured from geometry instead.
     is_headpart = np.isin(part, ["head", "neck"])
-    snout_w = is_headpart * (np.abs(x) < 0.24) * (y > 0.03) * (y < 0.45) * ss(0.44, 0.56, z)
+    snout_w = is_headpart * (np.abs(x) < 0.24) * (y > 0.03) * (y < 0.45) * ss(0.54, 0.62, z)
     is_paw = np.array([p.startswith(("hand", "forearm")) for p in part])
+    is_limb = np.array([p.startswith(("upper_arm", "forearm", "hand", "thigh", "shin", "foot")) for p in part])
     w = w * (1 - snout_w)
-    w[is_paw] = 0
+    is_torso_w = np.isin(part, ["hips", "spine", "chest"])
+    w[is_torso_w] *= ss(0.30, 0.55, N[is_torso_w, 2])  # jacket sides come from the clean shader band
+    w[is_torso_w] *= ss(-0.675, -0.645, y[is_torso_w])  # the hem itself is drawn by the shader
+    w[is_limb] = 0  # limbs are coloured by crisp shader bands (sleeve/cuff/paw, trousers/shoe)
     # erode front weight one ring so the texture never stretches over silhouettes
     for _ in range(2):
         mn = w.copy()
@@ -465,24 +533,20 @@ def compute_colors(V, F, N, tex, lab, names, E, B, cap):
         w = 0.5 * w + 0.5 * mn
 
     col = sample(tex, px, py)
-    pick = lambda x, y, r=4: np.median(tex[y - r:y + r, x - r:x + r].reshape(-1, 3), 0)
-    orange = pick(255, 160)
-    jacket = pick(225, 520)
-    pants = pick(200, 620, 3)
-    cream = pick(118, 318, 3)
-    shoe = pick(200, 690, 2)
+    orange, jacket, pants, cream, shoe = (np.array(PAL_SRGB[k]) for k in ("orange", "jacket", "pants", "cream", "shoe"))
     log("palette (sRGB) orange=%s jacket=%s pants=%s cream=%s shoe=%s" % tuple(
         np.round(c, 2) for c in (orange, jacket, pants, cream, shoe)))
 
     fixed = w > 0.6
     hidden = ~fixed
     tgt = col.copy()
-    nose_col = np.array([0.13, 0.11, 0.13])
     # snout: cream muzzle, orange bridge on top near the eyes, black nose leather at the tip
-    bridge = ss(0.35, 0.7, N[:, 1]) * (1 - ss(0.58, 0.66, z)) * (1 - ss(0.06, 0.12, np.abs(x)))
+    bridge = ss(0.55, 0.85, N[:, 1]) * (1 - ss(0.66, 0.72, z)) * (1 - ss(0.05, 0.09, np.abs(x)))
     sn = cream * (1 - bridge[:, None]) + orange * bridge[:, None]
-    nose = ss(0.735, 0.755, z) * ss(0.17, 0.21, y)
-    sn = sn * (1 - nose[:, None]) + nose_col * nose[:, None]
+    # The nose leather itself is drawn per-pixel by the shader (crisp edge, highlight); here we only
+    # mark the protruding nose block in UV2.y. Its top and sides are real geometric steps, so the mask
+    # edge lands on the silhouette; the shader cuts the soft bottom edge with an exact curve.
+    nose = ss(0.70, 0.74, z) * ss(0.17, 0.20, y) * (1 - ss(0.33, 0.36, y)) * (1 - ss(0.10, 0.13, np.abs(x))) * is_headpart
     m = snout_w > 0.01
     tgt[m] = tgt[m] * (1 - snout_w[m, None]) + sn[m] * snout_w[m, None]
     fixed |= snout_w > 0.5
@@ -541,8 +605,17 @@ def compute_colors(V, F, N, tex, lab, names, E, B, cap):
     rgba = np.concatenate([srgb_to_linear(np.clip(tgt, 0, 1)), w[:, None]], 1).astype(np.float32)
     # face mask for the procedural features: front half of the head only (never the back of the head,
     # which shares the same projected UVs)
+    # UV2.x: 0 off the face, 0.5..1 on the face (encodes how much the surface faces forward, so the
+    #        shader can fade projected features before they stretch over the cheeks / snout sides).
+    # UV2.y: region code for per-pixel colour bands: 0..1 head (= nose-leather mask), 2 torso,
+    #        3 legs, 5 arms. Arms are separate islands (cut_webs), so codes never blend into them.
     fm = (is_head & (z > 0.12) & (N[:, 2] > -0.2)).astype(np.float32)
-    uv2 = np.stack([fm, np.zeros_like(fm)], 1).astype(np.float32)
+    fm = fm * (0.5 + 0.5 * np.clip(N[:, 2], 0, 1))
+    is_torso_b = np.isin(part, ["hips", "spine", "chest"])
+    region = np.where(is_arm, 5.0, np.where(is_leg, 3.0, np.where(is_torso_b, 2.0, nose * is_headpart)))
+    # the tail root sits under the jacket's back: colour it as jacket so no orange patch shows above the hem
+    region = np.where(is_tail & (y > -0.70) & (z > -0.36), 2.0, region)
+    uv2 = np.stack([fm, region], 1).astype(np.float32)
     log(f"front-textured verts {int((w > 0.5).sum())}/{n}, rule-coloured {int((fixed & hidden).sum())}, diffused {len(fi)}")
     return uv.astype(np.float32), rgba, uv2
 
@@ -657,7 +730,8 @@ def main():
     uv, rgba, uv2 = compute_colors(V, F, N, tex, lab, names, E, B, cap)
     rgba[cap, :3] = rgba[src[cap], :3]
     rgba[cap, 3] = 0.0
-    uv2[cap] = 0.0
+    uv2[cap, 0] = 0.0
+    uv2[cap, 1] = np.where(uv2[src[cap], 1] > 1.5, uv2[src[cap], 1], 0.0)  # caps keep their part's colour band
     anims = animations.bake_all(names)
     write_glb(os.path.join(OUT_DIR, "harvey.glb"), V, F, N, uv, rgba, uv2, joints, weights, B, anims)
     np.savez_compressed(os.path.join(ROOT, "tools", ".cache_build.npz"), V=V, F=F, N=N, uv=uv, rgba=rgba,

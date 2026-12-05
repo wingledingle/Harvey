@@ -119,3 +119,22 @@ Fixes:
   Ears + tail driven by SpringBoneSimulator3D for follow-through. Head-look modifier moved to
   `_process_modification_with_delta` (old method deprecated per 4.7 docs).
 - Video re-recorded with 4.7.2 Movie Maker: media/harvey_demo.mp4 (44 s, 720×1280).
+
+## Revision 3 — "must not look AI-made" pass (2026-12-05)
+
+Goal: remove the tells that made the avatar read as an auto-generated scan (lumpy surface, smeared
+photo texture with baked lighting, mislabeled paws, soft colour seams, washed/over-dark colours).
+
+| # | Problem seen in renders | Root cause | Fix |
+|---|---|---|---|
+| 1 | Lumpy "photogrammetry" shading | raw scan noise | Taubin smoothing x10 (trimesh, MIT) + 4 rings of normal smoothing → soft plush look, silhouette kept |
+| 2 | Smeared photo texture, double lighting, colour seams front/back | reference photo projected with its lighting baked in | `delight()`: per-pixel soft palette classification (lighting-invariant saturation/value), clean palette colours, only a gentle high-pass of luminance kept (lapels, buttons, pockets); 2x upscale (1024x1536) |
+| 3 | Nose = black smudge; mouth flat line in wrong place | vertex-colour nose; mouth not on the carved smile | nose leather drawn per pixel from a UV2 block mask (geometric step edges + exact rounded bottom, sheen); mouth moved to the mesh's smile groove (y≈324, U-curve measured from the geometry), philtrum added; heavier inked upper eyelid |
+| 4 | Features stretched across cheeks in 3/4 view | front projection at grazing angles | UV2.x encodes forward-facing amount; features fade out before they stretch |
+| 5 | "Hands look wrong" | the real fists were labeled torso; hip sides labeled hand | hand bone re-aimed forward into the fist (→ (0.28,-0.60,0.32)), radius 0.10, reach 0.14 |
+| 6 | Blurry sleeve/cuff/paw, trouser/shoe, jacket hem | per-vertex colour gradients | region codes in UV2.y; bands evaluated per pixel in the shader from the rest-pose height (UV.y) → crisp edges at any zoom; hem dips to a point at the front like the reference; arm-cut caps inherit their part's band |
+| 7 | Trousers red, sleeves black | **Compatibility renderer lights in sRGB space** (Godot docs: `OUTPUT_IS_SRGB` is true in Compatibility) while the shader fed linear colours | shader does all maths in linear and converts once at the end when `OUTPUT_IS_SRGB`; looks the same on Forward+/Mobile |
+| 8 | Reference paw pixels leaked onto the jacket | picture's arms overlap the jacket | those pixels reclassified as jacket in the de-lit texture |
+
+Verification: all 17 state/face shots + 6 close-ups re-rendered with Godot 4.7.2 (Compatibility, llvmpipe); see previews/.
+New build-time dependency: none shipped. xatlas (MIT, checked LICENSE in wheel) was installed but not needed.

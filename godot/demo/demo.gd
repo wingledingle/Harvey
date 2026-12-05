@@ -28,7 +28,7 @@ func _build_world() -> void:
 	_apply_framing()
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-32, 28, 0)
-	sun.light_energy = 0.7
+	sun.light_energy = 0.85
 	sun.light_color = Color(1.0, 0.97, 0.93)
 	sun.shadow_enabled = false
 	add_child(sun)
@@ -42,7 +42,7 @@ func _build_world() -> void:
 	env.background_color = Color(0.86, 0.84, 0.93)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.96, 0.93, 0.97)
-	env.ambient_light_energy = 0.6
+	env.ambient_light_energy = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
 	we.environment = env

@@ -12,7 +12,7 @@ def look_basis(view):
     }[view]
     return [np.array(a, float) for a in v]
 
-def rasterize(V, F, view="front", res=512, colors=None, bounds=None, light=(0.3,0.5,1.0)):
+def rasterize(V, F, view="front", res=512, colors=None, bounds=None, light=(0.3,0.5,1.0), flat=True):
     """Orthographic z-buffer render. V (n,3), F (m,3), colors per-vertex (n,3) in 0..1 or None.
     Returns rgb image (res,res,3) float, depth (res,res), face id buffer, and the projection params."""
     r, u, f = look_basis(view)
@@ -56,6 +56,8 @@ def rasterize(V, F, view="front", res=512, colors=None, bounds=None, light=(0.3,
     img = np.ones((res, res, 3)) * np.array([0.85, 0.85, 0.9])
     hit = fid >= 0
     shade = np.clip(np.abs(fn[fid[hit]] @ L), 0, 1) * 0.75 + 0.25
+    if not flat:
+        shade = np.ones(hit.sum())
     if colors is None:
         base = np.ones((hit.sum(), 3)) * 0.9
     else:

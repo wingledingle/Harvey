@@ -24,7 +24,7 @@ uniform float brow_asym : hint_range(-1.0, 1.0) = 0.0;  // + raises the screen-r
 group_uniforms mouth;
 uniform float mouth_open : hint_range(0.0, 1.0) = 0.0;
 uniform float mouth_wide : hint_range(-1.0, 1.0) = 0.0; // -1 "oo" .. +1 "ee"
-uniform float smile : hint_range(-1.0, 1.0) = 0.35;
+uniform float smile : hint_range(-1.0, 1.0) = 0.6;
 uniform float blush : hint_range(0.0, 1.0) = 0.0;
 group_uniforms look_and_feel;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.86, 0.72);
@@ -32,9 +32,24 @@ uniform float rim_strength : hint_range(0.0, 1.0) = 0.22;
 uniform float brightness : hint_range(0.5, 1.5) = 1.0;
 uniform float self_illum : hint_range(0.0, 1.0) = 0.22;  // lifts shadowed sides toward the soft reference look
 
+// palette for the per-pixel colour bands (sRGB; matches PAL_SRGB in tools/build_avatar.py)
+const vec3 C_JACKET = vec3(0.30, 0.29, 0.32);
+const vec3 C_ORANGE = vec3(0.96, 0.56, 0.26);
+const vec3 C_PAW = vec3(0.99, 0.92, 0.82);
+const vec3 C_PANTS = vec3(0.86, 0.40, 0.17);
+const vec3 C_SHOE = vec3(0.10, 0.09, 0.11);
+// band edges in reference-image rows (UV.y * tex_size.y is linear in the rest-pose height)
+const float Y_SLEEVE = 500.0;
+const float Y_PAW = 517.0;
+const float Y_HEM = 588.0;
+const float Y_SHOE = 663.0;
+
 const vec3 EYE_LINE = vec3(0.13, 0.07, 0.05);
 const vec3 BROW_COL = vec3(0.24, 0.19, 0.20);
 
+// Compatibility (GLES3) lights in sRGB space (OUTPUT_IS_SRGB); Forward+/Mobile light in linear.
+// All colour maths below is done in linear and converted once at the end, so both look the same.
+vec3 to_srgb(vec3 c) { c = max(c, vec3(0.0)); return max(1.055 * pow(c, vec3(0.41666)) - 0.055, vec3(0.0)); }
 vec3 lin(vec3 c) { return c * c * (c * 0.305306011 + 0.682171111) + 0.012522878 * c; }  // ~sRGB->linear (cheap)
 
 float seg_dist(vec2 p, vec2 a, vec2 b, out float t) {
@@ -75,7 +90,9 @@ vec4 eye(vec2 p, vec2 c, vec2 r, vec2 iris_c, float closed, float aa, out float 
 	hl = max(h1, h2 * 0.9) * open_m * inside;
 	col = mix(col, vec3(1.0), max(h1, h2 * 0.9));
 	// outline ring
-	col = mix(col, lin(EYE_LINE), 1.0 - smoothstep(0.9, 0.9 + aa, abs(sd + 1.3) - 0.4));
+	// outline: heavy upper lid line, fine lower line (like the reference's inked lids)
+	float ow = mix(0.55, 2.3, smoothstep(0.35, -0.75, q.y));
+	col = mix(col, lin(EYE_LINE), 1.0 - smoothstep(ow, ow + aa, abs(sd + ow + 0.1)));
 	// happy eyes collapse to a dark arc
 	col = mix(col, lin(EYE_LINE), smoothstep(0.45, 0.85, happy_eyes));
 	float a = inside * open_m;
@@ -109,13 +126,32 @@ vec4 brow(vec2 p, vec2 p0, vec2 p1, vec2 p2, float aa) {
 
 void fragment() {
 	vec3 tex = texture(albedo_tex, UV).rgb;
-	vec3 base = mix(COLOR.rgb, tex, COLOR.a);
+	if (OUTPUT_IS_SRGB) { tex = lin(tex); }
+	vec2 p = UV * tex_size;
+	// crisp colour bands on limbs / torso, evaluated per pixel instead of per vertex
+	vec3 vcol = COLOR.rgb;
+	float region = UV2.y;
+	float ay = fwidth(p.y) * 0.75 + 0.15;
+	if (region > 4.5) {          // arm: jacket sleeve with a darker cuff edge, orange wrist, cream paw
+		vec3 c = mix(lin(C_JACKET), lin(C_JACKET) * 0.55, smoothstep(Y_SLEEVE - 4.0, Y_SLEEVE - 1.0, p.y));
+		c = mix(c, lin(C_ORANGE), smoothstep(Y_SLEEVE - ay, Y_SLEEVE + ay, p.y));
+		vcol = mix(c, lin(C_PAW), smoothstep(Y_PAW - ay, Y_PAW + ay, p.y));
+	} else if (region > 1.5) {   // torso + legs: jacket down to the hem, trousers, shoes
+		// jacket hem dips to a point at the front centre like the reference's button-front cut
+		float yh = Y_HEM + max(0.0, 15.0 - 0.3 * abs(p.x - 250.0));
+		vcol = mix(lin(C_JACKET), lin(C_PANTS), smoothstep(yh - ay, yh + ay, p.y));
+		vcol = mix(vcol, lin(C_SHOE), smoothstep(Y_SHOE - ay, Y_SHOE + ay, p.y));
+	}
+	vec3 base = mix(vcol, tex, COLOR.a);
 	vec3 col = base;
 	float rough = 0.78;
 	float glow = 0.0;
-	vec2 p = UV * tex_size;
-	if (UV2.x > 0.5 && p.x > 135.0 && p.x < 375.0 && p.y > 145.0 && p.y < 345.0) {
+	if (UV2.x > 0.25 && p.x > 135.0 && p.x < 375.0 && p.y > 145.0 && p.y < 362.0) {
 		float aa = max(fwidth(p.x), fwidth(p.y)) * 0.75 + 0.15;
+		// projected features fade out where the surface turns away (no stretching over the cheeks)
+		float facing = clamp(UV2.x * 2.0 - 1.0, 0.0, 1.0);
+		float fade_eye = smoothstep(0.05, 0.25, facing);
+		float fade = smoothstep(0.3, 0.55, facing);
 		// --- blush
 		float b1 = length((p - vec2(168.0, 290.0)) / vec2(26.0, 14.0));
 		float b2 = length((p - vec2(338.0, 284.0)) / vec2(26.0, 14.0));
@@ -124,49 +160,75 @@ void fragment() {
 		vec2 lk = clamp(look, vec2(-1.0), vec2(1.0)) * vec2(6.5, 4.5);
 		float h;
 		vec4 e = eye(p, vec2(190.0, 237.0), vec2(30.0, 29.0), vec2(193.0, 240.0) + lk, clamp(max(blink, wink_r), 0.0, 1.0), aa, h);
+		e.a *= fade_eye; h *= fade_eye;
 		col = mix(col, e.rgb, e.a); glow = max(glow, h); rough = mix(rough, 0.25, e.a);
 		e = eye(p, vec2(315.0, 232.0), vec2(31.0, 28.0), vec2(311.0, 234.0) + lk, clamp(max(blink, wink_l), 0.0, 1.0), aa, h);
+		e.a *= fade_eye; h *= fade_eye;
 		col = mix(col, e.rgb, e.a); glow = max(glow, h); rough = mix(rough, 0.25, e.a);
 		// --- brows
 		float br = brow_raise * 9.0, bi = brow_inner * 8.0;
 		vec4 bw = brow(p, vec2(165.0, 196.0 - br + 3.0 * bi * 0.4 + 3.0 * brow_asym),
 				vec2(187.0, 168.0 - br - 0.3 * bi + 3.0 * brow_asym),
 				vec2(207.0, 174.0 - br - bi + 3.0 * brow_asym), aa);
-		col = mix(col, bw.rgb, bw.a);
+		col = mix(col, bw.rgb, bw.a * fade_eye);
 		bw = brow(p, vec2(337.0, 189.0 - br + 3.0 * bi * 0.4 - 7.0 * brow_asym),
 				vec2(310.0, 164.0 - br - 0.3 * bi - 7.0 * brow_asym),
 				vec2(289.0, 170.0 - br - bi - 7.0 * brow_asym), aa);
-		col = mix(col, bw.rgb, bw.a);
-		// --- mouth
-		vec2 mc = vec2(256.0, 306.0);
-		float hw = 44.0 * (1.0 + 0.16 * mouth_wide);
+		col = mix(col, bw.rgb, bw.a * fade_eye);
+		// --- nose leather: block mask from the mesh (UV2.y), exact rounded bottom edge, soft sheen
+		float nm = smoothstep(0.3, 0.7, UV2.y) * (1.0 - step(1.2, UV2.y)) * step(abs(p.x - 251.0), 34.0) * step(p.y, 306.0);
+		if (nm > 0.0) {
+			float nx = (p.x - 251.0) / 24.0;
+			float yb = 301.0 - 7.0 * nx * nx;
+			float na = nm * (1.0 - smoothstep(yb - aa, yb + aa, p.y));
+			float ny = (p.y - 266.0) / 36.0;
+			vec3 ncol = lin(vec3(0.16, 0.12, 0.13)) * mix(1.25, 0.8, clamp(ny, 0.0, 1.0));
+			float sheen = 1.0 - smoothstep(0.5, 1.0, length((p - vec2(244.0, 277.0)) / vec2(11.0, 5.5)));
+			ncol = mix(ncol, lin(vec3(0.62, 0.58, 0.60)), sheen * 0.75);
+			col = mix(col, ncol, na);
+			rough = mix(rough, 0.32, na);
+			glow = max(glow, sheen * na * 0.35);
+		}
+		// --- philtrum: short soft line from the nose down to the mouth
+		float ph = abs(p.x - 251.0 + 0.04 * (p.y - 300.0));
+		float pha = (1.0 - smoothstep(0.7, 0.7 + aa, ph)) * smoothstep(300.0, 304.0, p.y) * (1.0 - smoothstep(318.0, 323.0, p.y));
+		col = mix(col, lin(EYE_LINE * 1.5), pha * 0.75 * fade * (1.0 - smoothstep(0.05, 0.3, mouth_open)));
+		// --- mouth: sits in the carved smile groove of the mesh (flat middle, corners curling up)
+		vec2 mc = vec2(251.0, 324.0);
+		float hw = 52.0 * (1.0 + 0.14 * mouth_wide);
 		float x = (p.x - mc.x) / hw;
-		if (abs(x) < 1.15 && abs(p.y - mc.y) < 40.0) {
-			float yup = mc.y + smile * (2.5 - 10.0 * x * x);
+		if (abs(x) < 1.15 && p.y > mc.y - 40.0 && p.y < mc.y + 34.0) {
+			float x2 = x * x;
+			float curve = 0.8 * x2 * x2 + 0.2 * x2;
+			float yup = mc.y - smile * 30.0 * curve + 1.5 * smile;
 			float xo = mix(0.6, 0.34, max(-mouth_wide, 0.0)) * (1.0 + 0.2 * max(mouth_wide, 0.0));
 			float u = clamp(x / xo, -1.0, 1.0);
 			float shape = max(1.0 - u * u, 0.0);
 			float open_amt = mouth_open * step(abs(x), xo);
 			float y_top = yup - mouth_open * 3.0 * shape;
-			float y_bot = yup + mouth_open * (24.0 - 6.0 * max(mouth_wide, 0.0)) * pow(shape, 0.6);
+			float y_bot = yup + mouth_open * (22.0 - 6.0 * max(mouth_wide, 0.0)) * pow(shape, 0.6);
 			// interior + tongue
 			float inside = smoothstep(y_top - aa, y_top + aa, p.y) * (1.0 - smoothstep(y_bot - aa, y_bot + aa, p.y)) * step(0.02, open_amt);
 			vec3 mcol = lin(vec3(0.30, 0.07, 0.09));
 			float tg = length((p - vec2(mc.x, y_bot - 2.0)) / vec2(xo * hw * 0.62, max(9.0 * mouth_open, 0.01)));
 			mcol = mix(mcol, lin(vec3(0.90, 0.43, 0.46)), (1.0 - smoothstep(0.85, 1.0, tg)) * smoothstep(0.15, 0.4, mouth_open));
+			inside *= fade;
 			col = mix(col, mcol, inside);
 			// smile line (always) with tapered ends, plus outline of the opening
-			float slope = smile * (-20.0 * x) / hw;
+			float slope = -smile * 30.0 * (3.2 * x2 * x + 0.4 * x) / hw;
 			float dl = abs(p.y - yup) / sqrt(1.0 + slope * slope);
-			float th = 0.55 + 1.15 * (1.0 - smoothstep(0.7, 1.08, abs(x)));
-			float line_a = (1.0 - smoothstep(th - aa, th + aa, dl)) * (1.0 - smoothstep(1.0, 1.1, abs(x)));
+			float th = 0.5 + 1.1 * (1.0 - smoothstep(0.55, 1.05, abs(x)));
+			float line_a = (1.0 - smoothstep(th - aa, th + aa, dl)) * (1.0 - smoothstep(0.98, 1.08, abs(x)));
 			float edge = (1.0 - smoothstep(0.9, 0.9 + aa, abs(p.y - y_bot))) * step(0.02, open_amt) * step(abs(x), xo * 0.98);
-			col = mix(col, lin(EYE_LINE * 1.3), max(line_a * (1.0 - inside * 0.6), edge * 0.8));
+			col = mix(col, lin(EYE_LINE * 1.3), max(line_a * (1.0 - inside * 0.6), edge * 0.8) * fade);
 		}
 	}
-	ALBEDO = col * brightness;
+	vec3 rim_c = OUTPUT_IS_SRGB ? lin(rim_color) : rim_color;
+	vec3 out_col = col * brightness;
 	ROUGHNESS = rough;
 	SPECULAR = mix(0.12, 0.5, glow);
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	EMISSION = rim_color * rim_strength * fres * base + vec3(0.35) * glow + col * brightness * self_illum;
+	vec3 emis = rim_c * rim_strength * fres * base + vec3(0.35) * glow + out_col * self_illum;
+	ALBEDO = OUTPUT_IS_SRGB ? to_srgb(out_col) : out_col;
+	EMISSION = OUTPUT_IS_SRGB ? to_srgb(emis) : emis;
 }

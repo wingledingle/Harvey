@@ -30,10 +30,10 @@ const EMOTE_FACE := {"wave": "happy", "nod": "", "shake": "", "surprised": "surp
 
 ## Face presets → shader uniforms. "lid" = resting upper-lid closure, "mouth"/"mouth_wide" = resting mouth.
 const EXPRESSIONS := {
-	"neutral":   {"smile": 0.35, "brow_raise": 0.0, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.0, "pupil_size": 1.0, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
-	"listening": {"smile": 0.25, "brow_raise": 0.35, "brow_inner": 0.1, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.25, "pupil_size": 1.1, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
-	"thinking":  {"smile": 0.05, "brow_raise": 0.1, "brow_inner": -0.25, "brow_asym": 0.9, "happy_eyes": 0.0, "eye_wide": 0.0, "pupil_size": 0.95, "blush": 0.0, "lid": 0.18, "mouth": 0.0, "mouth_wide": -0.3},
-	"talking":   {"smile": 0.45, "brow_raise": 0.15, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.05, "pupil_size": 1.0, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
+	"neutral":   {"smile": 0.6, "brow_raise": 0.0, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.0, "pupil_size": 1.0, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
+	"listening": {"smile": 0.5, "brow_raise": 0.35, "brow_inner": 0.1, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.25, "pupil_size": 1.1, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
+	"thinking":  {"smile": 0.15, "brow_raise": 0.1, "brow_inner": -0.25, "brow_asym": 0.9, "happy_eyes": 0.0, "eye_wide": 0.0, "pupil_size": 0.95, "blush": 0.0, "lid": 0.18, "mouth": 0.0, "mouth_wide": -0.3},
+	"talking":   {"smile": 0.55, "brow_raise": 0.15, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.05, "pupil_size": 1.0, "blush": 0.0, "lid": 0.0, "mouth": 0.0, "mouth_wide": 0.0},
 	"happy":     {"smile": 1.0, "brow_raise": 0.35, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.1, "pupil_size": 1.12, "blush": 0.55, "lid": 0.0, "mouth": 0.12, "mouth_wide": 0.5},
 	"joy":       {"smile": 1.0, "brow_raise": 0.55, "brow_inner": 0.0, "brow_asym": 0.0, "happy_eyes": 1.0, "eye_wide": 0.0, "pupil_size": 1.0, "blush": 0.75, "lid": 0.0, "mouth": 0.45, "mouth_wide": 0.4},
 	"sad":       {"smile": -0.65, "brow_raise": 0.1, "brow_inner": 0.95, "brow_asym": 0.0, "happy_eyes": 0.0, "eye_wide": 0.0, "pupil_size": 1.18, "blush": 0.0, "lid": 0.32, "mouth": 0.0, "mouth_wide": -0.2},
