@@ -95,8 +95,11 @@ func _build_ui() -> void:
 	col.add_child(spacer)
 	_add_row(col, ["idle", "listening", "thinking", "talking", "happy", "sad"], func(s): avatar.set_state(s))
 	_add_row(col, ["wave", "nod", "shake", "surprised", "celebrate"], func(e): avatar.play_emote(e))
-	_add_row(col, ["speak demo", "zoom"], func(a):
-		if a == "speak demo":
+	_add_row(col, ["speak demo", "zoom", "style"], func(a):
+		if a == "style":
+			var names: Array = HarveyAvatar.STYLES.keys()
+			avatar.set_style(names[(names.find(avatar.style) + 1) % names.size()])
+		elif a == "speak demo":
 			avatar.speak_text("Hi there! I'm Harvey, your assistant. How can I help you today?")
 		else:
 			_framing = "portrait" if _framing == "full" else "full"
@@ -118,7 +121,7 @@ func _add_row(parent: Control, items: Array, cb: Callable) -> void:
 
 
 func _process(_delta: float) -> void:
-	fps_label.text = "%d FPS  |  state: %s %s" % [Engine.get_frames_per_second(), avatar.state,
+	fps_label.text = "%d FPS  |  %s  |  state: %s %s" % [Engine.get_frames_per_second(), avatar.style, avatar.state,
 			("| " + avatar.current_emote) if avatar.current_emote != "" else ""]
 
 

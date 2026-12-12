@@ -614,7 +614,7 @@ def compute_colors(V, F, N, tex, lab, names, E, B, cap):
     is_torso_b = np.isin(part, ["hips", "spine", "chest"])
     region = np.where(is_arm, 5.0, np.where(is_leg, 3.0, np.where(is_torso_b, 2.0, nose * is_headpart)))
     # the tail root sits under the jacket's back: colour it as jacket so no orange patch shows above the hem
-    region = np.where(is_tail & (y > -0.70) & (z > -0.36), 2.0, region)
+    region = np.where((part == "tail.1") & (y > -0.66), 2.0, region)
     uv2 = np.stack([fm, region], 1).astype(np.float32)
     log(f"front-textured verts {int((w > 0.5).sum())}/{n}, rule-coloured {int((fixed & hidden).sum())}, diffused {len(fi)}")
     return uv.astype(np.float32), rgba, uv2

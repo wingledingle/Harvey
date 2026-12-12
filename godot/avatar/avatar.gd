@@ -10,6 +10,7 @@ extends Node3D
 ##   avatar.set_lipsync(open, wide)         # drive the mouth yourself (visemes), see external_lipsync
 ##   avatar.look_at_point(world_pos)        # head + eyes track a point; clear_look() to release
 ##   avatar.set_expression("happy")         # override the face preset of the current state
+##   avatar.set_style("cel")                # soft | cel | pixel | hybrid (cel + soft edges + pixel art)
 
 signal state_changed(state: String)
 signal emote_started(emote: String)
@@ -26,6 +27,14 @@ const STATE_FACE := {
 	"talking": "talking", "happy": "happy", "sad": "sad",
 }
 const EMOTES := ["wave", "nod", "shake", "surprised", "celebrate"]
+## Render styles. "pixel" and "hybrid" add a full-screen pixel-art filter to this avatar's viewport.
+const STYLES := {
+	"soft":   {"shader": "", "outline": false, "pixel": false},
+	"cel":    {"shader": "cel", "outline": true, "pixel": false, "cel_soft": 0.015, "cel_mid": 0.0},
+	"pixel":  {"shader": "", "outline": false, "pixel": true, "pixel_size": 6.0, "levels": 10.0, "dither": 0.45},
+	"hybrid": {"shader": "cel", "outline": true, "pixel": true, "cel_soft": 0.09, "cel_mid": 1.0,
+			"pixel_size": 4.0, "levels": 14.0, "dither": 0.3},
+}
 const EMOTE_FACE := {"wave": "happy", "nod": "", "shake": "", "surprised": "surprised", "celebrate": "joy"}
 
 ## Face presets → shader uniforms. "lid" = resting upper-lid closure, "mouth"/"mouth_wide" = resting mouth.
@@ -83,6 +92,10 @@ var _speech_t := -1.0
 var _speech_len := 0.0
 var _state_before_speech := "idle"
 var _rng := RandomNumberGenerator.new()
+var style := "soft"
+var _soft_shader: Shader
+var _outline_mat: ShaderMaterial
+var _pixel: HarveyPixelFilter
 
 
 func _ready() -> void:
@@ -93,6 +106,7 @@ func _ready() -> void:
 	assert(_ap and _skel and _body, "HarveyAvatar: model (harvey.glb) must be a child of this node")
 	_mat = (load("res://avatar/harvey_material.tres") as ShaderMaterial).duplicate()
 	_body.material_override = _mat
+	_soft_shader = _mat.shader
 	for a in STATE_ANIM.values():
 		_ap.get_animation(a).loop_mode = Animation.LOOP_LINEAR
 	_ap.animation_finished.connect(_on_animation_finished)
@@ -109,6 +123,35 @@ func _ready() -> void:
 
 
 # ------------------------------------------------------------------------------------------ API
+## Switch the look at runtime. Face/expression/lip-sync state is kept (same uniforms in every style).
+func set_style(new_style: String) -> void:
+	if not STYLES.has(new_style):
+		push_warning("HarveyAvatar: unknown style '%s'" % new_style)
+		return
+	style = new_style
+	var st: Dictionary = STYLES[new_style]
+	_mat.shader = load("res://avatar/harvey_cel.gdshader") if st["shader"] == "cel" else _soft_shader
+	for k in ["cel_soft", "cel_mid"]:
+		if st.has(k):
+			_mat.set_shader_parameter(k, st[k])
+	if st["outline"]:
+		if _outline_mat == null:
+			_outline_mat = ShaderMaterial.new()
+			_outline_mat.shader = load("res://avatar/harvey_outline.gdshader")
+		_mat.next_pass = _outline_mat
+	else:
+		_mat.next_pass = null
+	if st["pixel"]:
+		if _pixel == null:
+			_pixel = HarveyPixelFilter.new()
+			add_child(_pixel)
+		_pixel.configure(st["pixel_size"], st["levels"], st["dither"])
+		_pixel.visible = true
+	elif _pixel:
+		_pixel.visible = false
+	_apply_face()
+
+
 func set_state(new_state: String) -> void:
 	if not STATE_ANIM.has(new_state):
 		push_warning("HarveyAvatar: unknown state '%s'" % new_state)

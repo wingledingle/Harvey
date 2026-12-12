@@ -138,3 +138,16 @@ photo texture with baked lighting, mislabeled paws, soft colour seams, washed/ov
 
 Verification: all 17 state/face shots + 6 close-ups re-rendered with Godot 4.7.2 (Compatibility, llvmpipe); see previews/.
 New build-time dependency: none shipped. xatlas (MIT, checked LICENSE in wheel) was installed but not needed.
+
+## Revision 3.1 — selectable render styles (2026-12-12)
+
+User asked to see cel shading, a pixel-art version, and one combining all three.
+- Shader split into `harvey_common.gdshaderinc`; soft and cel variants include it (`#define CEL` adds a `light()` that
+  snaps wrapped N·L into 2–3 bands, hard rim band). Light gain calibrated by eye against the soft look (0.62), since the
+  docs search did not settle whether `LIGHT_COLOR` carries a PI factor.
+- Ink outline: inverted hull as `next_pass` (unshaded, cull_front, width grows slightly with distance).
+- Pixel art: canvas-layer post filter (screen texture point-sampled on a 6 px grid, 10 levels/channel, 4x4 Bayer dither).
+  Chose a post filter over `scaling_3d_mode` nearest because the docs do not state Compatibility support for it.
+- Hybrid: cel_soft 0.09 + mid band + outline + 4 px grid, 14 levels, light dither.
+- `HarveyAvatar.set_style()` / `STYLES`, demo "Style" button, `tools/styles.gd` (comparison renders), `tools/style_reel.gd` (video).
+- Fixed a Rev3 regression: the tail-root-as-jacket rule covered too much tail (now tail.1 above the hem only).

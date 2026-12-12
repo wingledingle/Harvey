@@ -67,3 +67,18 @@ terms of service) before commercial use.**
   the back is plainer than the front.
 - Not yet profiled on a physical Moto G Play (no device here); the budget above is conservative
   for Adreno 610/619 and PowerVR GE8320. Verify with the FPS counter in the demo.
+
+## Render styles
+
+`avatar.set_style(name)` switches the look at runtime (face, expressions and lip-sync keep working):
+
+| Style | What it is | Extra cost |
+|---|---|---|
+| `soft` (default) | smooth wrapped-Lambert shading matching the reference render | none |
+| `cel` | toon lighting snapped into flat bands + ink outline (inverted hull) | +1 draw call |
+| `pixel` | soft shading through a full-screen pixel-art filter (point-sampled grid, colour quantization, ordered dither) | 1 full-screen pass |
+| `hybrid` | soft-edged 3-band cel + outline + fine pixel filter | both |
+
+Files: `avatar/harvey_common.gdshaderinc` (shared body), `harvey_face.gdshader` (soft), `harvey_cel.gdshader`,
+`harvey_outline.gdshader`, `pixel_filter.gd/.gdshader`. Comparison: `previews/styles/comparison.png`, video `media/harvey_styles.mp4`.
+The pixel filter sits on canvas layer 0, below your UI, so app text stays sharp.
